@@ -1,0 +1,314 @@
+---
+title: "Ejercicio de regresión discontinua (RDD)"
+author: "Jorge Mantilla"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# Caso de estudio
+
+**Tutorías Pares** es un programa (ficticio) de una universidad en Ecuador. Está dirigido a estudiantes de primer año en la materia de Matemática básica.
+
+La regla del programa es simple:
+
+- Todos los estudiantes rinden el **primer parcial** (nota de 0 a 10).
+- Quienes obtienen **menos de 6/10** son asignados obligatoriamente a tutorías semanales con estudiantes de semestres superiores durante el resto del semestre.
+- Quienes obtienen **6/10 o más** siguen el curso normal, sin tutorías.
+
+Al final del semestre todos rinden el mismo **examen final**.
+
+**Pregunta de evaluación:** ¿Cuál es el efecto de las tutorías sobre la nota del examen final?
+
+> **Nota:** los datos son simulados con fines didácticos.
+
+## ¿Por qué no basta con comparar a quienes recibieron tutorías con quienes no?
+
+Las tutorías no se asignaron al azar: las recibieron justamente los estudiantes con **peor desempeño inicial**. Si comparamos promedios, el grupo con tutorías probablemente tendrá peores notas finales aunque las tutorías funcionen, porque partía de más abajo.
+
+La **regresión discontinua** aprovecha la regla de asignación. Un estudiante con 5.9 y otro con 6.0 son prácticamente iguales: la diferencia de una décima depende en gran parte del azar (un ejercicio mal copiado, un mal día). Pero uno recibe tutorías y el otro no. Si las notas finales "saltan" justo en el 6, ese salto se puede atribuir a las tutorías.
+
+## Conceptos clave
+
+| Concepto | En este caso |
+|---|---|
+| **Variable de asignación** (*running variable*) | `nota_parcial` |
+| **Punto de corte** (*cutoff*) | 6.0 |
+| **Tratamiento** | `tutoria` (1 si `nota_parcial` < 6) |
+| **Resultado (Y)** | `nota_final` |
+| **Ancho de banda** (*bandwidth*, h) | Qué tan lejos del 6 incluimos observaciones |
+
+Este es un diseño **nítido** (*sharp*): todos los que están por debajo del corte reciben tutorías y ninguno de los que están por encima las recibe.
+
+## Diccionario de variables
+
+| Variable | Descripción | Momento |
+|---|---|---|
+| `id` | Identificador del estudiante | — |
+| `nota_parcial` | Nota del primer parcial (0–10) | Antes del programa (**variable de asignación**) |
+| `tutoria` | 1 = asignado a tutorías; 0 = no | Según la regla |
+| `mujer` | 1 = mujer; 0 = hombre | Línea de base |
+| `edad` | Edad en años | Línea de base |
+| `trabaja` | 1 = trabaja además de estudiar; 0 = no | Línea de base |
+| `nota_colegio` | Promedio de bachillerato (0–10) | Línea de base |
+| `nota_final` | Nota del examen final (0–10) | Fin de semestre (**Y**) |
+
+# Preparación
+
+**Instrucción:** Colocar el archivo `EjercicioRDD.csv` en la misma carpeta que este documento. Si no tiene instalado el paquete `rdrobust`, ejecute primero en la consola `install.packages("rdrobust")`.
+
+```{r cargar-datos}
+library(rdrobust)
+
+# Cargamos la base de datos
+datos <- read.csv("EjercicioRDD.csv")
+
+# Revisamos las primeras filas y la estructura
+head(datos)
+str(datos)
+
+# ¿Cuántos estudiantes recibieron tutorías?
+table(datos$tutoria)
+
+# Creamos la variable de asignación centrada en el corte:
+# nota_c = 0 justo en el 6; negativa = tutoría; positiva = sin tutoría
+datos$nota_c <- datos$nota_parcial - 6
+```
+
+
+
+
+# Paso 1: Visualizar la discontinuidad
+
+El gráfico más importante de un RDD agrupa la variable de asignación en intervalos (*bins*), calcula el promedio de Y en cada uno y ajusta una recta a cada lado del corte.
+
+
+```{r rdplot, fig.width=8, fig.height=5}
+rdplot(y = datos$nota_final, x = datos$nota_parcial, c = 6, p = 1,
+       x.label = "Nota del primer parcial", y.label = "Nota final",
+       title = "Gráfico RDD")
+```
+
+**Pregunta 1:** Describir la relación entre la nota del parcial y la nota final. ¿Hay un salto en el 6? ¿En qué dirección y de qué tamaño, aproximadamente?
+
+# Paso 2: Comprobación de los supuestos
+
+El supuesto central del RDD es que **los estudiantes justo por debajo y justo por encima del corte son comparables**: solo difieren en si recibieron tutoría. Esto puede fallar si alguien **manipula** su posición respecto al corte (por ejemplo, un docente que "redondea" un 5.8 a 6.0). Hay varias formas de revisarlo.
+
+## Prueba 1: densidad de la variable de asignación (manipulación)
+
+Si nadie manipula las notas, el número de estudiantes justo a cada lado del 6 debería ser parecido. Si hubiera muchos estudiantes "amontonados" justo en 6.0 o justo por encima, sería una señal de alerta.
+
+```{r densidad, fig.width=8, fig.height=5}
+hist(datos$nota_parcial, breaks = seq(0, 10, by = 0.25), right = FALSE,
+     col = "grey85", border = "white",
+     xlab = "Nota del primer parcial", ylab = "Número de estudiantes",
+     main = "Distribución de la nota del primer parcial")
+abline(v = 6, lty = 2, col = "red", lwd = 2)
+```
+
+Una prueba sencilla: contar cuántos estudiantes hay medio punto a cada lado del corte. Si no hay manipulación, esperamos aproximadamente 50 % a cada lado.
+
+- **H0:** la proporción de estudiantes a cada lado del corte es 50 %.
+
+```{r prueba-densidad}
+n_izq <- sum(datos$nota_parcial >= 5.5 & datos$nota_parcial < 6)
+n_der <- sum(datos$nota_parcial >= 6   & datos$nota_parcial < 6.5)
+c(entre_5.5_y_5.9 = n_izq, entre_6.0_y_6.4 = n_der)
+
+binom.test(n_izq, n_izq + n_der, p = 0.5)
+```
+
+### Prueba de McCrary (2008)
+
+La prueba de McCrary formaliza la idea anterior. Tiene dos pasos:
+
+1. Construye un histograma muy fino de la variable de asignación, con intervalos que **no** cruzan el corte. Aquí usamos intervalos de 0.1 puntos, que coinciden con las notas posibles (una décima).
+2. Ajusta una regresión lineal local (ponderada con un kernel triangular) a las frecuencias de cada lado del corte y estima la densidad justo a la izquierda ($\hat f^-$) y justo a la derecha ($\hat f^+$) del 6.
+
+El estadístico es la diferencia en logaritmos:
+
+$$ \hat\theta = \ln \hat f^+ - \ln \hat f^- , \qquad EE(\hat\theta) = \sqrt{\frac{1}{n\,h}\cdot\frac{24}{5}\left(\frac{1}{\hat f^+} + \frac{1}{\hat f^-}\right)} $$
+
+- **H0:** $\theta = 0$ (la densidad es continua en el corte, no hay manipulación).
+- $\hat\theta > 0$ indica que hay "demasiados" estudiantes justo por encima del 6; $\hat\theta < 0$, justo por debajo.
+
+La función también dibuja el gráfico de McCrary: los **puntos** son el histograma fino y las **líneas** son la densidad estimada a cada lado del corte. Si no hay manipulación, las dos líneas deberían encontrarse aproximadamente en el mismo punto sobre el 6.
+
+```{r mccrary, fig.width=8, fig.height=5}
+# Implementación sencilla de la prueba de McCrary (2008)
+# x: variable de asignación; c: corte; b: ancho del intervalo; h: ancho de banda
+# grafico: si es TRUE, dibuja el histograma fino y la densidad estimada a cada lado
+prueba_mccrary <- function(x, c = 6, b = 0.1, h = 1.5, grafico = TRUE) {
+  n <- length(x)
+
+  # Paso 1: histograma fino. El intervalo 0 es [c, c + b)
+  j       <- floor((x - c) / b + 1e-9)
+  bins    <- seq(min(j), max(j))
+  conteo  <- sapply(bins, function(k) sum(j == k))
+  punto   <- c + (bins + 0.5) * b          # punto medio de cada intervalo
+  frec    <- conteo / (n * b)              # frecuencia normalizada (densidad)
+
+  # Paso 2: regresión lineal local a cada lado, con kernel triangular
+  densidad_en_corte <- function(lado) {
+    r <- punto[lado] - c
+    w <- pmax(0, 1 - abs(r) / h)
+    m <- lm(frec[lado] ~ r, weights = w, subset = w > 0)
+    unname(coef(m)[1])                      # intercepto = densidad en el corte
+  }
+  f_izq <- densidad_en_corte(punto < c)
+  f_der <- densidad_en_corte(punto >= c)
+
+  theta <- log(f_der) - log(f_izq)
+  ee    <- sqrt((1 / (n * h)) * (24 / 5) * (1 / f_der + 1 / f_izq))
+  z     <- theta / ee
+
+  # Gráfico: puntos = histograma fino; líneas = densidad estimada por
+  # regresión lineal local, calculada en cada punto de una grilla
+  if (grafico) {
+    ajuste_local <- function(lado, g) {
+      r <- punto[lado] - g
+      w <- pmax(0, 1 - abs(r) / h)
+      if (sum(w > 0) < 3) return(NA)
+      m <- lm(frec[lado] ~ r, weights = w, subset = w > 0)
+      unname(coef(m)[1])
+    }
+    g_izq <- seq(c - 2 * h, c, length.out = 60)
+    g_der <- seq(c, c + 2 * h, length.out = 60)
+    d_izq <- sapply(g_izq, function(g) ajuste_local(punto < c, g))
+    d_der <- sapply(g_der, function(g) ajuste_local(punto >= c, g))
+
+    sel <- abs(punto - c) <= 2 * h
+    plot(punto[sel], frec[sel], pch = 19, cex = 0.8,
+         col = ifelse(punto[sel] < c, "steelblue", "grey40"),
+         ylim = c(0, max(frec[sel], d_izq, d_der, na.rm = TRUE)),
+         xlab = "Nota del primer parcial", ylab = "Densidad",
+         main = paste0("Prueba de McCrary: theta = ", round(theta, 3),
+                       " (p = ", signif(2 * pnorm(-abs(z)), 3), ")"))
+    lines(g_izq, d_izq, col = "steelblue", lwd = 2)
+    lines(g_der, d_der, col = "grey40", lwd = 2)
+    abline(v = c, lty = 2, col = "red")
+  }
+
+  data.frame(f_izquierda = f_izq, f_derecha = f_der,
+             theta = theta, ee = ee, z = z,
+             p_valor = 2 * pnorm(-abs(z)))
+}
+
+knitr::kable(prueba_mccrary(datos$nota_parcial), digits = 3,
+             caption = "Prueba de McCrary (b = 0.1, h = 1.5)")
+```
+
+> **Nota:** la prueba de densidad tiene su propio ancho de banda, distinto del que elegimos para estimar el efecto, porque responde a otra pregunta (¿cuántos estudiantes hay?, no ¿cuánto sacaron?). McCrary propone una regla para elegirlo; aquí fijamos h = 1.5 para mantener el código simple. Pruebe con otros valores (por ejemplo 1 o 2) y vea si la conclusión cambia.
+
+
+
+## Prueba 2: continuidad de las covariables
+
+Las características medidas **antes** del programa no deberían saltar en el corte. Las tutorías no pueden cambiar la edad, el sexo o la nota del colegio. Si alguna de ellas salta en el 6, los grupos a cada lado no son comparables.
+
+Para comprobarlo, estimamos un RDD con `rdrobust` usando cada covariable como si fuera el resultado. Cada covariable recibe su propio ancho de banda óptimo (veremos cómo se calcula en el Paso 3).
+
+- **H0:** no hay salto en la covariable en el corte.
+
+```{r balance-covariables}
+vars_base <- c("mujer", "edad", "trabaja", "nota_colegio")
+
+balance <- lapply(vars_base, function(v) {
+  r <- rdrobust(y = datos[[v]], x = datos$nota_parcial, c = 6)
+  data.frame(
+    variable        = v,
+    h_optimo        = round(r$bws[1, 1], 3),
+    salto           = round(r$coef[1], 3),
+    ic_inf          = round(r$ci[3, 1], 3),
+    ic_sup          = round(r$ci[3, 2], 3),
+    p_valor_robusto = round(r$pv[3], 3)
+  )
+})
+
+tabla_balance <- do.call(rbind, balance)
+rownames(tabla_balance) <- NULL
+knitr::kable(tabla_balance,
+             caption = "Salto en las covariables en el corte (rdrobust)")
+```
+
+```{r grafico-covariable, fig.width=8, fig.height=5}
+# Ejemplo gráfico: promedio de bachillerato
+rdplot(y = datos$nota_colegio, x = datos$nota_parcial, c = 6, p = 1,
+       x.label = "Nota del primer parcial", y.label = "Promedio de bachillerato",
+       title = "Covariable: promedio de bachillerato")
+```
+
+```{r grafico-covariable2, fig.width=8, fig.height=5}
+# Ejemplo gráfico: promedio de bachillerato
+rdplot(y = datos$trabaja, x = datos$nota_parcial, c = 6, p = 1,
+       x.label = "Nota del primer parcial", y.label = "trabaja",
+       title = "Covariable: trabaja")
+```
+# Paso 3: Elegir el ancho de banda óptimo
+
+## El dilema del ancho de banda
+
+El ancho de banda $h$ define qué estudiantes usamos: solo los que tienen notas entre $6 - h$ y $6 + h$.
+
+- Un $h$ **pequeño** compara estudiantes muy parecidos (menos sesgo), pero con pocas observaciones (menos precisión).
+- Un $h$ **grande** da más observaciones (más precisión), pero se apoya más en que la relación sea lineal lejos del corte (más riesgo de sesgo).
+
+En lugar de elegir $h$ "a ojo", usamos el método de **Calonico, Cattaneo y Titiunik (2014)**, que elige el $h$ que minimiza el error cuadrático medio (MSE) del estimador, es decir, el que mejor equilibra sesgo y varianza.
+
+```{r ancho-banda}
+bw <- rdbwselect(y = datos$nota_final, x = datos$nota_parcial, c = 6)
+summary(bw)
+
+# Guardamos el ancho de banda óptimo para usarlo en el resto del ejercicio
+h_opt <- bw$bws[1, 1]   # h (izquierda) = h (derecha) con el criterio "mserd"
+b_opt <- bw$bws[1, 3]   # b: ancho de banda auxiliar para corregir el sesgo
+h_opt
+```
+
+
+```{r muestra-h}
+datos_h <- subset(datos, abs(nota_c) <= h_opt)
+table(datos_h$tutoria)
+
+datos_h$peso <- 1 - abs(datos_h$nota_c) / h_opt
+```
+La salida reporta dos anchos de banda:
+
+- **h:** el ancho de banda de **estimación**. Define qué estudiantes entran en la regresión que mide el salto. **Es el que usaremos.**
+- **b:** un ancho de banda **auxiliar**, más amplio, que `rdrobust` usa para estimar la curvatura de la relación y corregir el sesgo de la recta (lo veremos al final del Paso 4).
+
+> **Nota:** es posible que aparezca el aviso *"Mass points detected in the running variable"*. Significa que muchas observaciones comparten el mismo valor de la nota (las notas van en décimas). `rdrobust` lo toma en cuenta automáticamente.
+
+
+
+
+# Paso 4: Estimación del efecto con el ancho de banda óptimo
+
+## Modelo 1: regresión RDD básica
+
+Usando la nota centrada ($NotaC_i = Nota_i - 6$), estimamos, **solo con los estudiantes dentro del ancho de banda óptimo** y ponderando con el kernel triangular:
+
+$$ Y_i = \beta_0 + \beta_1\, Tutoria_i + \beta_2\, NotaC_i + \beta_3\, (Tutoria_i \times NotaC_i) + \varepsilon_i \qquad \text{para } |NotaC_i| \le h $$
+
+- $\beta_0$: nota final esperada **justo en el corte** para quien no recibe tutoría.
+- $\beta_1$: **el salto en el corte**, es decir, el efecto de la tutoría para estudiantes con nota cercana a 6.
+- $\beta_2$: pendiente de la nota final respecto a la nota del parcial para quienes **no** reciben tutoría (lado derecho).
+- $\beta_3$: diferencia de pendiente del lado izquierdo. Permite que la recta tenga una inclinación distinta a cada lado del corte.
+
+Centrar la variable es lo que hace que $\beta_1$ mida el salto **exactamente en el 6**. Sin centrar, $\beta_1$ mediría la diferencia en una nota de 0, que no tiene sentido.
+
+```{r modelo-rdd}
+modelo1 <- lm(nota_final ~ tutoria * nota_c, data = datos_h, weights = peso)
+summary(modelo1)
+```
+

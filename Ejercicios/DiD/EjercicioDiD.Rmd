@@ -23,7 +23,7 @@ knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
 - una bolsa de empleo con negocios locales, y
 - asesoría para formalizar pequeños emprendimientos.
 
-A diferencia del ejercicio anterior, **aquí no hubo sorteo**. El municipio decidió abrir la ventanilla en Ciudad A, y **Ciudad B**, una ciudad vecina con características parecidas, no tuvo el programa. Una encuesta de panel siguió a las mismas 400 personas migrantes (200 en cada ciudad) cada trimestre, desde 2023-T1 hasta 2024-T4.
+ **Aquí no hubo sorteo**. El municipio decidió abrir la ventanilla en Ciudad A, y **Ciudad B**, una ciudad vecina con características parecidas, no tuvo el programa. Una encuesta de panel siguió a las mismas 400 personas migrantes (200 en cada ciudad) cada trimestre, desde 2023-T1 hasta 2024-T4.
 
 - **Grupo tratado** (`tratado = 1`): 200 personas que viven en Ciudad A.
 - **Grupo de comparación** (`tratado = 0`): 200 personas que viven en Ciudad B.
@@ -57,8 +57,9 @@ La base está en **formato largo**: cada fila es una persona en un trimestre (40
 | `anios_educacion` | Años de escolaridad aprobados |
 | `ingreso` | Ingreso mensual (USD) en ese trimestre (**Y**) |
 
-# Cargar Datos
+# Preparación
 
+**Instrucción:** Coloqcar el archivo `EjercicioDiD.csv` en la misma carpeta que este documento.
 
 ```{r cargar-datos}
 # Cargamos la base de datos
@@ -73,61 +74,18 @@ table(datos$trimestre, datos$tratado)
 ```
 
 
+
 # Paso 1: Comprobación del supuesto de tendencias paralelas
 
 ## ¿Qué dice el supuesto?
 
 DiD **no** exige que ambos grupos tengan el mismo nivel de ingreso. Exige que, **en ausencia del programa, ambos grupos habrían seguido la misma tendencia**. Este escenario contrafactual no se puede observar después de 2024. Lo que sí podemos revisar es si las tendencias eran paralelas **antes** del programa.
 
-> **Importante:** tendencias paralelas antes del programa no *prueban* el supuesto. Solo lo hacen más creíble.
 
-## Revisión gráfica
 
-```{r grafico-tendencias, fig.width=8, fig.height=5}
-# Promedio de ingreso por grupo y trimestre
-medias_t <- aggregate(ingreso ~ tratado + periodo, data = datos, FUN = mean)
-etiquetas <- unique(datos$trimestre[order(datos$periodo)])
+## Prueba formal : estudio de eventos (*event study*)
 
-plot(medias_t$periodo[medias_t$tratado == 1],
-     medias_t$ingreso[medias_t$tratado == 1],
-     type = "b", pch = 19, col = "steelblue", lwd = 2,
-     ylim = range(medias_t$ingreso) + c(-10, 10),
-     xaxt = "n", xlab = "Trimestre", ylab = "Ingreso mensual promedio (USD)",
-     main = "Ingreso promedio por ciudad y trimestre")
-lines(medias_t$periodo[medias_t$tratado == 0],
-      medias_t$ingreso[medias_t$tratado == 0],
-      type = "b", pch = 17, col = "grey40", lwd = 2)
-axis(1, at = 1:8, labels = etiquetas, cex.axis = 0.8)
-abline(v = 4.5, lty = 2, col = "red")
-text(4.5, max(medias_t$ingreso), "Abre la ventanilla", pos = 4, col = "red", cex = 0.8)
-legend("topleft", legend = c("Ciudad A (tratado)", "Ciudad B (control)"),
-       col = c("steelblue", "grey40"), pch = c(19, 17), lwd = 2, bty = "n")
-```
-
-**Pregunta 2:** Mire solo los trimestres de 2023. ¿Las dos líneas se mueven en paralelo? ¿Qué pasa con la distancia entre ellas a partir de 2024?
-
-## Prueba formal: tendencias antes del programa
-
-Usamos **solo los datos de 2023** y estimamos si la pendiente del ingreso en el tiempo es distinta entre grupos:
-
-$$ Y_{it} = \alpha + \beta_1 \, Tratado_i + \beta_2 \, Periodo_t + \beta_3 \, (Tratado_i \times Periodo_t) + \varepsilon_{it} $$
-
-- $\beta_2$: cuánto crece el ingreso por trimestre en Ciudad B.
-- $\beta_3$: **cuánto más (o menos) crece en Ciudad A**. Si las tendencias son paralelas, esperamos $\beta_3 \approx 0$.
-- **H0:** $\beta_3 = 0$ (las tendencias previas son iguales).
-
-```{r prueba-pretendencias}
-datos_pre <- subset(datos, post == 0)
-
-modelo_pre <- lm(ingreso ~ tratado * periodo, data = datos_pre)
-summary(modelo_pre)
-```
-
-**Pregunta 3:** ¿El coeficiente `tratado:periodo` es estadísticamente distinto de cero? ¿Qué concluye? ¿Qué indica el coeficiente de `tratado` y por qué no es un problema para DiD?
-
-## Prueba formal: estudio de eventos (*event study*)
-
-Una versión más completa estima una diferencia entre grupos **para cada trimestre**, tomando como referencia el último trimestre antes del programa (2023-T4, `periodo = 4`):
+Se estima una diferencia entre grupos **para cada trimestre**, tomando como referencia el último trimestre antes del programa (2023-T4, `periodo = 4`):
 
 $$ Y_{it} = \alpha + \beta_1 \, Tratado_i + \sum_{k \neq 4} \lambda_k \, \mathbb{1}[t = k] + \sum_{k \neq 4} \delta_k \, (Tratado_i \times \mathbb{1}[t = k]) + \varepsilon_{it} $$
 
@@ -162,10 +120,42 @@ knitr::kable(es[, c("trimestre", "delta", "ee", "ic_inf", "ic_sup", "p_valor")],
              caption = "Estudio de eventos: diferencia A - B relativa a 2023-T4")
 ```
 
+```{r grafico-event-study, fig.width=8, fig.height=5}
+plot(es$periodo, es$delta, pch = 19, col = "steelblue",
+     ylim = range(c(es$ic_inf, es$ic_sup)),
+     xaxt = "n", xlab = "Trimestre",
+     ylab = "Diferencia A - B (USD), relativa a 2023-T4",
+     main = "Estudio de eventos")
+arrows(es$periodo, es$ic_inf, es$periodo, es$ic_sup,
+       angle = 90, code = 3, length = 0.05, col = "steelblue")
+axis(1, at = 1:8, labels = etiquetas, cex.axis = 0.8)
+abline(h = 0, lty = 1, col = "grey50")
+abline(v = 4.5, lty = 2, col = "red")
+```
+
+**Pregunta 4:** ¿Los intervalos de confianza de los trimestres de 2023 incluyen el cero? ¿Qué patrón ve después de abrir la ventanilla? ¿El efecto parece estable o crece con el tiempo?
+
+# Paso 2: Estimación del efecto (regresión DiD)
+
+## Modelo 1: regresión DiD básica
+
+$$ Y_{it} = \beta_0 + \beta_1\, Tratado_i + \beta_2\, Post_t + \beta_3\, (Tratado_i \times Post_t) + \varepsilon_{it} $$
+
+- $\beta_0$: ingreso promedio de Ciudad B antes del programa.
+- $\beta_1$: diferencia de nivel entre Ciudad A y Ciudad B antes del programa.
+- $\beta_2$: cambio en el ingreso de Ciudad B entre 2023 y 2024 (tendencia común).
+- $\beta_3$: **estimador DiD**, el efecto del programa sobre el ingreso de las personas de Ciudad A.
+
+En R, `tratado * post` incluye automáticamente `tratado`, `post` y su interacción `tratado:post`.
+
+```{r modelo-did}
+modelo1 <- lm(ingreso ~ tratado * post, data = datos)
+summary(modelo1)
+```
 
 
-# Paso 2: La lógica de DiD con cuatro promedios
 
+#  La lógica de DiD con cuatro promedios
 Calculemos el efecto "a mano". Solo necesitamos cuatro promedios: cada grupo, antes y después.
 
 ```{r tabla-2x2}
@@ -193,42 +183,7 @@ knitr::kable(tabla_2x2, digits = 1,
 
 
 
-**Pregunta 1:** ¿Por qué la comparación (a) sobreestima el efecto? ¿Y la (b)? ¿Qué está "restando" el estimador DiD en cada caso?
 
-# Paso 3: Estimación del efecto (regresión DiD)
-
-## Modelo 1: regresión DiD básica
-
-$$ Y_{it} = \beta_0 + \beta_1\, Tratado_i + \beta_2\, Post_t + \beta_3\, (Tratado_i \times Post_t) + \varepsilon_{it} $$
-
-- $\beta_0$: ingreso promedio de Ciudad B antes del programa.
-- $\beta_1$: diferencia de nivel entre Ciudad A y Ciudad B antes del programa.
-- $\beta_2$: cambio en el ingreso de Ciudad B entre 2023 y 2024 (tendencia común).
-- $\beta_3$: **estimador DiD**, el efecto del programa sobre el ingreso de las personas de Ciudad A.
-
-En R, `tratado * post` incluye automáticamente `tratado`, `post` y su interacción `tratado:post`.
-
-```{r modelo-did}
-modelo1 <- lm(ingreso ~ tratado * post, data = datos)
-summary(modelo1)
-```
-
-
-**Pregunta 5:** Interprete los cuatro coeficientes. ¿Cuántos dólares aumentó el ingreso por efecto de la ventanilla? ¿Es estadísticamente significativo?
-
-## Modelo 2: regresión DiD con covariables
-
-Como en el RCT, agregar características de las personas no cambia la lógica del estimador. Puede mejorar la precisión.
-
-```{r modelo-did-cov}
-modelo2 <- lm(ingreso ~ tratado * post + edad + mujer + anios_educacion,
-              data = datos)
-summary(modelo2)
-```
-
-
-
-> **Para discutir:** el programa se asignó a una ciudad entera. En la práctica, con solo dos ciudades no se pueden agrupar los errores al nivel de ciudad, porque se necesitan muchos grupos. ¿Qué implica esto para la confianza que tenemos en el resultado?
 
 # Paso extra: ¿qué pasa si no hay tendencias paralelas?
 
@@ -257,3 +212,11 @@ coef(lm(ingreso ~ tratado * post, data = datos_malo))["tratado:post"]
 
 **Pregunta 7:** ¿Qué detecta ahora la prueba de pretendencias? ¿Cuánto cambia el estimador DiD respecto al Modelo 1? ¿Ese cambio es efecto del programa?
 
+# Conclusión
+
+**Instrucción final:** Redacte un párrafo breve (5–6 líneas) dirigido al municipio de Ciudad A, respondiendo:
+
+1. ¿Por qué no basta con comparar Ciudad A y Ciudad B en 2024?
+2. ¿La evidencia apoya el supuesto de tendencias paralelas?
+3. ¿Cuál fue el efecto de la Ventanilla Migrante sobre el ingreso mensual y qué tan preciso es?
+4. ¿Qué limitaciones tiene este diseño frente al RCT de *Puentes Laborales*? (p. ej., otros cambios en Ciudad A en 2024, migración entre ciudades, número de ciudades comparadas, validez externa)
